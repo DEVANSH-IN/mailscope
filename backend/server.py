@@ -64,7 +64,7 @@ def provider_dns(domain):
         return {'domain':domain,'addresses':addresses,'mx':'DNS A resolution available; full MX/SPF/DMARC requires dnspython in production.','spf':'Not evaluated in local mode','dmarc':'Not evaluated in local mode','_status':'complete','evidence':[{'type':'domain_resolution','value':', '.join(addresses),'url':'https://'+domain,'confidence':'high','method':'DNS A record resolution'}]}
     except Exception as exc: return {'domain':domain,'message':f'No DNS resolution: {exc}','_status':'no_result'}
 def provider_gravatar(email):
-    digest=hashlib.md5(email.encode()).hexdigest(); data,err=fetch_json(f'https://gravatar.com/{digest}.json')
+    digest=hashlib.sha256(normalized_email(email).encode()).hexdigest(); data,err=fetch_json(f'https://gravatar.com/{digest}.json')
     if not err:
         entry=(data.get('entry') or [{}])[0] if isinstance(data,dict) else {}
         profile={'name':entry.get('displayName') or entry.get('name',{}).get('formatted'),'location':entry.get('currentLocation'),'profile_url':entry.get('profileUrl') or f'https://gravatar.com/{digest}','photo':entry.get('thumbnailUrl') or f'https://www.gravatar.com/avatar/{digest}?d=404','urls':[u.get('value') for u in entry.get('urls',[]) if u.get('value')]}
@@ -92,7 +92,16 @@ def provider_rdap(domain):
     data,err=fetch_json(f'https://rdap.org/domain/{domain}')
     if err:return {'message':'RDAP unavailable in local environment.','detail':err,'_status':'unavailable'}
     return {'handle':data.get('handle'),'ldh_name':data.get('ldhName',domain),'status':data.get('status',[]),'_status':'complete','evidence':[{'type':'domain_registration','value':data.get('ldhName',domain),'url':f'https://rdap.org/domain/{domain}','confidence':'high','method':'RDAP domain lookup'}]}
-PROVIDERS={'dns':('DNS & MX','domain',provider_dns),'gravatar':('Gravatar','profile',provider_gravatar),'github':('GitHub','public activity',provider_github),'rdap':('RDAP','domain registration',provider_rdap)}
+def provider_breaches(email):
+    key=os.getenv('HIBP_API_KEY','')
+    if not key:return {'message':'HIBP_API_KEY is not configured.','_status':'requires_provider'}
+    data,err=fetch_json('https://haveibeenpwned.com/api/v3/breachedaccount/'+quote(normalized_email(email),safe=''),{'hibp-api-key':key,'user-agent':'MailScope-local/0.3'})
+    if err:
+        if 'HTTP Error 404' in err:return {'breaches':[],'_status':'no_result'}
+        return {'message':'Exposure provider unavailable.','detail':err,'_status':'unavailable'}
+    breaches=[{'name':x.get('Name'),'title':x.get('Title'),'domain':x.get('Domain'),'date':x.get('BreachDate'),'data_classes':x.get('DataClasses',[])} for x in (data or [])]
+    return {'breaches':breaches,'_status':'complete' if breaches else 'no_result','evidence':[{'type':'breach_observation','value':f'{len(breaches)} exposure records returned','url':'https://haveibeenpwned.com/','confidence':'high','method':'Have I Been Pwned Breach Account API'}] if breaches else []}
+PROVIDERS={'dns':('DNS & MX','domain',provider_dns),'gravatar':('Gravatar','profile',provider_gravatar),'github':('GitHub','public activity',provider_github),'rdap':('RDAP','domain registration',provider_rdap),'breaches':('Exposure records','breach exposure',provider_breaches)}
 PROVIDER_CATALOG=[
     {'key':'github','name':'GitHub','mode':'public + owner-authorized','status':'ready','credential':'GITHUB_TOKEN for the owner profile'},
     {'key':'gravatar','name':'Gravatar','mode':'public','status':'ready','credential':'none'},
@@ -102,7 +111,7 @@ PROVIDER_CATALOG=[
     {'key':'microsoft','name':'Microsoft','mode':'owner-authorized OAuth','status':'planned','credential':'Microsoft Graph OAuth'},
     {'key':'linkedin','name':'LinkedIn','mode':'official/partner API','status':'requires-provider','credential':'LinkedIn API approval'},
     {'key':'adobe','name':'Adobe','mode':'licensed enrichment','status':'requires-provider','credential':'licensed data provider'},
-    {'key':'breaches','name':'Exposure records','mode':'licensed/consented API','status':'requires-provider','credential':'HIBP or equivalent API key'},
+    {'key':'breaches','name':'Exposure records','mode':'licensed/consented API','status':'ready' if os.getenv('HIBP_API_KEY') else 'requires-provider','credential':'HIBP_API_KEY or equivalent API key'},
 ]
 def investigate(email,source_names,user_id=None):
     email=normalized_email(email); domain=email.split('@',1)[1]; created=now(); results={}; runs=[]; evidence=[]; jobs={}
