@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Dependency-light MailScope local API for development demonstrations."""
-import hashlib, json, os, re, socket, time, uuid
+import csv, hashlib, io, json, os, re, socket, time, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -53,15 +53,22 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def send_json(self,status,data):
         raw=json.dumps(data).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(raw))); self.send_header('Access-Control-Allow-Origin','*'); self.end_headers(); self.wfile.write(raw)
+    def send_csv(self, data):
+        raw=data.encode(); self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename="mailscope-report.csv"'); self.send_header('Content-Length',str(len(raw))); self.send_header('Access-Control-Allow-Origin','*'); self.end_headers(); self.wfile.write(raw)
     def do_OPTIONS(self): self.send_response(204); self.send_header('Access-Control-Allow-Origin','*'); self.send_header('Access-Control-Allow-Headers','Content-Type'); self.send_header('Access-Control-Allow-Methods','GET,POST,OPTIONS'); self.end_headers()
     def do_GET(self):
         path=urlparse(self.path).path
         if path=='/api/v1/health': return self.send_json(200,{'status':'ok','service':'mailscope-api','mode':'local','time':now()})
         if path=='/api/v1/investigations': return self.send_json(200,{'items':list(STORE.values())[::-1],'total':len(STORE)})
-        if path=='/docs': return self.send_json(200,{'service':'MailScope API','openapi':'/openapi.json','endpoints':['POST /api/v1/investigations','GET /api/v1/investigations','GET /api/v1/health']})
+        if path=='/docs': return self.send_json(200,{'service':'MailScope API','openapi':'/openapi.json','endpoints':['POST /api/v1/investigations','GET /api/v1/investigations','GET /api/v1/health','GET /api/v1/investigations/{id}/report.csv']})
+        if path=='/api/v1/integrations/github': return self.send_json(200,{'provider':'github','mode':'public-commit-search','authorized_account_configured':bool(os.getenv('GITHUB_TOKEN')),'message':'Add GITHUB_TOKEN only for owner-authorized account details; public commit search does not require it.'})
         if path=='/openapi.json': return self.send_json(200,{'openapi':'3.0.0','info':{'title':'MailScope API','version':'0.1.0'},'paths':{'/api/v1/investigations':{'post':{},'get':{}},'/api/v1/health':{'get':{}}}})
         if path.startswith('/api/v1/investigations/'):
-            item=STORE.get(path.rsplit('/',1)[-1]); return self.send_json(200,item) if item else self.send_json(404,{'error':'Investigation not found'})
+            parts=path.split('/'); item=STORE.get(parts[4])
+            if not item: return self.send_json(404,{'error':'Investigation not found'})
+            if len(parts)>5 and parts[5]=='report.csv':
+                out=io.StringIO(); writer=csv.writer(out); writer.writerow(['source','category','status','retrieved_at','duration_ms']); writer.writerows([[r['source'],r['category'],r['status'],r['retrieved_at'],r['duration_ms']] for r in item['source_runs']]); writer.writerow([]); writer.writerow(['evidence_type','value','source_url','confidence','association_method']); writer.writerows([[e['type'],e['value'],e['url'],e['confidence'],e['method']] for e in item['evidence']]); return self.send_csv(out.getvalue())
+            return self.send_json(200,item)
         return self.send_json(404,{'error':'Not found'})
     def do_POST(self):
         if urlparse(self.path).path!='/api/v1/investigations': return self.send_json(404,{'error':'Not found'})
