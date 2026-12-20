@@ -1,6 +1,6 @@
 # MailScope local MVP
 
-MailScope is an evidence-first email intelligence demo. It performs transparent public-source checks for DNS resolution, Gravatar, GitHub public commit observations, and RDAP. It never treats correlation as identity proof.
+MailScope is an evidence-first email intelligence workspace. It performs transparent public-source checks for DNS resolution, Gravatar, GitHub public commit observations, and RDAP. It never treats correlation as identity proof.
 
 ## Run locally
 
@@ -14,6 +14,14 @@ Open [http://localhost:3000](http://localhost:3000). The API is at [http://local
 
 Stop with `./scripts/stop-local.sh`.
 
+## Included in this local build
+
+- Polished workspace UI with Overview, Investigations, Evidence explorer, Reports, API access, and Settings views.
+- Persistent JSON investigation history under `work/data/`.
+- Parallel provider execution with per-source status, timing, retrieval timestamp, confidence, and provenance.
+- CSV report export and JSON endpoints for investigations, evidence, source runs, stats, usage, and health.
+- Responsive desktop/mobile layout and an explicit authorization confirmation before a search.
+
 ## Scope and limitations
 
-This first runnable slice is intentionally dependency-light because the repository was empty and npm/FastAPI were not installed in the environment. Results are stored in memory and reset when the API stops. External providers can return no-result or unavailable states. Production work should add FastAPI, SQLAlchemy/PostgreSQL, Supabase Auth, Redis/RQ, provider keys, migrations, authorization, PDF/CSV reports, and a full test suite before handling real customer data.
+This is a dependency-light local MVP because the repository was empty and npm/FastAPI were not installed in the environment. External providers can return no-result or unavailable states. Production work should add FastAPI, SQLAlchemy/PostgreSQL, Supabase Auth, Redis/RQ, provider keys, migrations, organization-level authorization, PDF reports, background jobs, rate limiting, and a full automated test suite before handling real customer data.
