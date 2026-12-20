@@ -101,7 +101,16 @@ def provider_breaches(email):
         return {'message':'Exposure provider unavailable.','detail':err,'_status':'unavailable'}
     breaches=[{'name':x.get('Name'),'title':x.get('Title'),'domain':x.get('Domain'),'date':x.get('BreachDate'),'data_classes':x.get('DataClasses',[])} for x in (data or [])]
     return {'breaches':breaches,'_status':'complete' if breaches else 'no_result','evidence':[{'type':'breach_observation','value':f'{len(breaches)} exposure records returned','url':'https://haveibeenpwned.com/','confidence':'high','method':'Have I Been Pwned Breach Account API'}] if breaches else []}
-PROVIDERS={'dns':('DNS & MX','domain',provider_dns),'gravatar':('Gravatar','profile',provider_gravatar),'github':('GitHub','public activity',provider_github),'rdap':('RDAP','domain registration',provider_rdap),'breaches':('Exposure records','breach exposure',provider_breaches)}
+def provider_xposedornot(email):
+    data,err=fetch_json('https://api.xposedornot.com/v1/check-email/'+quote(normalized_email(email),safe=''))
+    if err:
+        if 'HTTP Error 404' in err:return {'breaches':[],'_status':'no_result'}
+        return {'message':'XposedOrNot unavailable or rate-limited.','detail':err,'_status':'unavailable'}
+    raw=data.get('breaches') or data.get('exposedBreaches') or data.get('Breaches') or []
+    if isinstance(raw,dict):raw=raw.get('breaches') or raw.get('data') or []
+    breaches=[{'name':x if isinstance(x,str) else x.get('breachID') or x.get('name') or x.get('Name'),'title':x if isinstance(x,str) else x.get('title') or x.get('Title'),'date':None,'data_classes':[]} for x in raw]
+    return {'breaches':breaches,'_status':'complete' if breaches else 'no_result','evidence':[{'type':'breach_observation','value':f'{len(breaches)} exposure records returned','url':'https://xposedornot.com/','confidence':'medium','method':'XposedOrNot public breach API'}] if breaches else []}
+PROVIDERS={'dns':('DNS & MX','domain',provider_dns),'gravatar':('Gravatar','profile',provider_gravatar),'github':('GitHub','public activity',provider_github),'rdap':('RDAP','domain registration',provider_rdap),'breaches':('Exposure records','breach exposure',provider_breaches),'xposed':('XposedOrNot','breach exposure',provider_xposedornot)}
 PROVIDER_CATALOG=[
     {'key':'github','name':'GitHub','mode':'public + owner-authorized','status':'ready','credential':'GITHUB_TOKEN for the owner profile'},
     {'key':'gravatar','name':'Gravatar','mode':'public','status':'ready','credential':'none'},
@@ -112,6 +121,7 @@ PROVIDER_CATALOG=[
     {'key':'linkedin','name':'LinkedIn','mode':'official/partner API','status':'requires-provider','credential':'LinkedIn API approval'},
     {'key':'adobe','name':'Adobe','mode':'licensed enrichment','status':'requires-provider','credential':'licensed data provider'},
     {'key':'breaches','name':'Exposure records','mode':'licensed/consented API','status':'ready' if os.getenv('HIBP_API_KEY') else 'requires-provider','credential':'HIBP_API_KEY or equivalent API key'},
+    {'key':'xposed','name':'XposedOrNot','mode':'public breach API','status':'ready','credential':'none; respect public rate limits'},
 ]
 def investigate(email,source_names,user_id=None):
     email=normalized_email(email); domain=email.split('@',1)[1]; created=now(); results={}; runs=[]; evidence=[]; jobs={}

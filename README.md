@@ -20,6 +20,8 @@ See [the clean-room reverse-engineering handoff](docs/REVERSE_ENGINEERING_HANDOF
 
 The provider expansion plan is documented in [docs/PROVIDER_ROADMAP.md](docs/PROVIDER_ROADMAP.md). `GET /api/v1/providers` exposes which sources are public-ready, owner-authorized, or waiting on a licensed provider.
 
+MailScope includes an optional no-key XposedOrNot breach adapter for development and low-volume testing. Respect its public rate limits and attribute the source in user-facing reports.
+
 ## Included in this local build
 
 - Polished workspace UI with Overview, Investigations, Evidence explorer, Reports, API access, and Settings views.

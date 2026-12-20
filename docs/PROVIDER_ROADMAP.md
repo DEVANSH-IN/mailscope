@@ -13,6 +13,7 @@ The public demo groups results into profile pictures, dates, names, locations, a
 - Gravatar: public profile/avatar if the hash is published.
 - GitHub public commit observations: only commits that publicly expose the searched email.
 - GitHub owner-authorized profile: a verified email match through a user-supplied token.
+- XposedOrNot: free public breach lookup with attribution and provider rate limits.
 
 ### 2. Owner-authorized connectors — implement with OAuth
 
