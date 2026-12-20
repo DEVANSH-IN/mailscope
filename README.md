@@ -14,6 +14,10 @@ Open [http://localhost:3000](http://localhost:3000). The API is at [http://local
 
 Stop with `./scripts/stop-local.sh`.
 
+## Developer handoff
+
+See [the clean-room reverse-engineering handoff](docs/REVERSE_ENGINEERING_HANDOFF.md) for the observable product contract, capability backlog, API shape, adapter safety rules, and acceptance criteria. See [the database plan](docs/DATABASE_PLAN.md) and [the Postgres schema](db/schema.sql) for the hosted migration path.
+
 ## Included in this local build
 
 - Polished workspace UI with Overview, Investigations, Evidence explorer, Reports, API access, and Settings views.
