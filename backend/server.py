@@ -93,6 +93,17 @@ def provider_rdap(domain):
     if err:return {'message':'RDAP unavailable in local environment.','detail':err,'_status':'unavailable'}
     return {'handle':data.get('handle'),'ldh_name':data.get('ldhName',domain),'status':data.get('status',[]),'_status':'complete','evidence':[{'type':'domain_registration','value':data.get('ldhName',domain),'url':f'https://rdap.org/domain/{domain}','confidence':'high','method':'RDAP domain lookup'}]}
 PROVIDERS={'dns':('DNS & MX','domain',provider_dns),'gravatar':('Gravatar','profile',provider_gravatar),'github':('GitHub','public activity',provider_github),'rdap':('RDAP','domain registration',provider_rdap)}
+PROVIDER_CATALOG=[
+    {'key':'github','name':'GitHub','mode':'public + owner-authorized','status':'ready','credential':'GITHUB_TOKEN for the owner profile'},
+    {'key':'gravatar','name':'Gravatar','mode':'public','status':'ready','credential':'none'},
+    {'key':'dns','name':'DNS / MX','mode':'public','status':'ready','credential':'none'},
+    {'key':'rdap','name':'RDAP','mode':'public','status':'ready','credential':'none'},
+    {'key':'google','name':'Google','mode':'owner-authorized OAuth','status':'planned','credential':'Google OAuth provider'},
+    {'key':'microsoft','name':'Microsoft','mode':'owner-authorized OAuth','status':'planned','credential':'Microsoft Graph OAuth'},
+    {'key':'linkedin','name':'LinkedIn','mode':'official/partner API','status':'requires-provider','credential':'LinkedIn API approval'},
+    {'key':'adobe','name':'Adobe','mode':'licensed enrichment','status':'requires-provider','credential':'licensed data provider'},
+    {'key':'breaches','name':'Exposure records','mode':'licensed/consented API','status':'requires-provider','credential':'HIBP or equivalent API key'},
+]
 def investigate(email,source_names,user_id=None):
     email=normalized_email(email); domain=email.split('@',1)[1]; created=now(); results={}; runs=[]; evidence=[]; jobs={}
     with ThreadPoolExecutor(max_workers=min(4,len(source_names) or 1)) as pool:
@@ -125,6 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         items=hosted_items(user['id']) if hosted_storage() and user else list(load_store().values()); store={x['id']:x for x in items}
         if path=='/api/v1/health': return self.send_json(200,{'status':'ok','service':'mailscope-api','mode':'local','time':now(),'persistence':'supabase' if hosted_storage() else 'json'})
         if path=='/api/v1/config': return self.send_json(200,{'supabase_url':SUPABASE_URL,'supabase_configured':bool(SUPABASE_URL and SUPABASE_ANON_KEY)})
+        if path=='/api/v1/providers': return self.send_json(200,{'items':PROVIDER_CATALOG,'ready':sum(1 for p in PROVIDER_CATALOG if p['status']=='ready'),'total':len(PROVIDER_CATALOG)})
         if path=='/api/v1/stats':
             return self.send_json(200,{'total_investigations':len(items),'total_evidence':sum(len(x.get('evidence',[])) for x in items),'last_coverage':items[0]['metrics']['coverage'] if items else None,'sources':{k:sum(1 for x in items for r in x.get('source_runs',[]) if r['source_key']==k and r['status']=='complete') for k in PROVIDERS}})
         if path=='/api/v1/investigations': return self.send_json(200,{'items':items,'total':len(items)})
