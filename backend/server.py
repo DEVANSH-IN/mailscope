@@ -80,14 +80,32 @@ def provider_github(email):
         if not profile_err and not email_err and email in verified:
             item={'message':profile.get('bio') or 'Owner-authorized GitHub profile','url':profile.get('html_url'),'repository':None,'username':profile.get('login'),'avatar_url':profile.get('avatar_url'),'name':profile.get('name'),'date':profile.get('created_at'),'location':profile.get('location'),'company':profile.get('company'),'followers':profile.get('followers'),'following':profile.get('following'),'public_repos':profile.get('public_repos'),'website':profile.get('blog')}
             return {'matches':1,'authorized_profile':True,'items':[item],'profile':item,'_status':'complete','evidence':[{'type':'authorized_profile','value':f'Owner-authorized GitHub profile: {profile.get("login") or "account"}','url':profile.get('html_url'),'confidence':'high','method':'GitHub OAuth/token plus verified account email'}]}
-    data,err=fetch_json('https://api.github.com/search/commits?q='+email,{'Accept':'application/vnd.github+json'})
-    if err:return {'message':'GitHub public API unavailable in local environment.','detail':err,'_status':'unavailable'}
-    count=data.get('total_count',0); items=data.get('items',[])[:8]
-    shaped=[]
-    for i in items:
-        commit=i.get('commit',{}); author=i.get('author') or {}
-        shaped.append({'message':commit.get('message','').splitlines()[0],'url':i.get('html_url'),'repository':i.get('repository',{}).get('full_name'),'username':author.get('login'),'avatar_url':author.get('avatar_url'),'name':commit.get('author',{}).get('name'),'date':commit.get('author',{}).get('date')})
-    return {'matches':count,'items':shaped,'_status':'complete' if count else 'no_result','evidence':[{'type':'commit_observation','value':f'{count} public commit observations','url':'https://github.com/search?q='+email,'confidence':'low','method':'Public commit author email search'}] if count else []}
+    candidates=[email]
+    local,domain=email.split('@',1)
+    if domain in ('gmail.com','googlemail.com'):
+        base=local.split('+',1)[0]
+        for candidate in (base.replace('.',''),base):
+            normalized=normalized_email(candidate+'@'+domain)
+            if normalized not in candidates:candidates.append(normalized)
+    headers={'Accept':'application/vnd.github+json'}
+    if token:headers['Authorization']=f'Bearer {token}'
+    shaped=[]; seen=set(); total=0
+    for candidate in candidates:
+        data,err=fetch_json('https://api.github.com/search/commits?q='+quote(candidate,safe=''),headers)
+        if err:
+            if not shaped:return {'message':'GitHub public API unavailable in local environment.','detail':err,'_status':'unavailable'}
+            continue
+        total=max(total,data.get('total_count',0))
+        for i in data.get('items',[])[:8]:
+            key=i.get('sha') or i.get('html_url')
+            if key in seen:continue
+            seen.add(key); commit=i.get('commit',{}); author=i.get('author') or {}
+            shaped.append({'message':commit.get('message','').splitlines()[0],'url':i.get('html_url'),'repository':i.get('repository',{}).get('full_name'),'username':author.get('login'),'avatar_url':author.get('avatar_url'),'name':commit.get('author',{}).get('name'),'date':commit.get('author',{}).get('date'),'matched_email':candidate})
+    if shaped:
+        return {'matches':len(shaped),'items':shaped[:8],'searched_emails':candidates,'_status':'complete','evidence':[{'type':'commit_observation','value':f'{len(shaped)} public commit observations','url':'https://github.com/search?q='+quote(email,safe=''),'confidence':'low','method':'Public commit author email search, including Gmail alias variants'}]}
+    message='No public GitHub commit match for this address.'
+    if token:message+=' A GitHub token is configured, but it only authorizes the token owner; it cannot reveal another account’s private email association.'
+    return {'matches':0,'items':[],'searched_emails':candidates,'message':message,'_status':'no_result','evidence':[]}
 def provider_rdap(domain):
     data,err=fetch_json(f'https://rdap.org/domain/{domain}')
     if err:return {'message':'RDAP unavailable in local environment.','detail':err,'_status':'unavailable'}
