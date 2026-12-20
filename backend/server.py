@@ -4,11 +4,12 @@ import csv, hashlib, io, json, os, re, socket, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 HOST=os.getenv('MAILSCOPE_HOST','127.0.0.1'); PORT=int(os.getenv('MAILSCOPE_PORT','8000'))
 DATA_FILE=os.getenv('MAILSCOPE_DATA_FILE',os.path.join(os.path.dirname(__file__),'..','work','data','investigations.json'))
+STORAGE=os.getenv('MAILSCOPE_STORAGE','json').lower(); SUPABASE_URL=os.getenv('SUPABASE_URL','').rstrip('/'); SUPABASE_KEY=os.getenv('SUPABASE_SERVICE_ROLE_KEY','')
 EMAIL_RE=re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$'); STORE_LOCK=threading.Lock()
 def now(): return datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
 def normalized_email(value): return str(value or '').strip().lower()
@@ -20,6 +21,30 @@ def save_store(store):
     os.makedirs(os.path.dirname(DATA_FILE),exist_ok=True); temp=DATA_FILE+'.tmp'
     with open(temp,'w',encoding='utf-8') as handle: json.dump(store,handle,indent=2)
     os.replace(temp,DATA_FILE)
+def hosted_storage(): return STORAGE=='supabase' and bool(SUPABASE_URL and SUPABASE_KEY)
+def supabase_request(method,path,payload=None,query=None):
+    url=f'{SUPABASE_URL}/rest/v1/{path}'
+    if query: url += '?' + urlencode(query)
+    raw=json.dumps(payload).encode() if payload is not None else None
+    req=Request(url,data=raw,method=method,headers={'apikey':SUPABASE_KEY,'Authorization':f'Bearer {SUPABASE_KEY}','Content-Type':'application/json','Prefer':'return=representation'})
+    with urlopen(req,timeout=8) as response: return json.loads(response.read().decode() or '[]')
+def hosted_items():
+    rows=supabase_request('GET','investigations',query={'select':'*','deleted_at':'is.null','order':'created_at.desc'})
+    items=[]
+    for row in rows:
+        runs=supabase_request('GET','source_runs',query={'select':'*','investigation_id':f'eq.{row["id"]}','order':'retrieved_at.asc'})
+        evidence=supabase_request('GET','evidence',query={'select':'*','investigation_id':f'eq.{row["id"]}','order':'retrieved_at.asc'})
+        source_results={run['source_key']:run.get('summary',{}) for run in runs}
+        items.append({'id':row['id'],'email':row['email'],'domain':row['domain'],'created_at':row['created_at'],'completed_at':row.get('completed_at'),'status':row['status'],'sources':source_results,'source_runs':[{'source':r['source_name'],'source_key':r['source_key'],'category':r['category'],'status':r['status'],'duration_ms':r.get('duration_ms'),'retrieved_at':r['retrieved_at']} for r in runs],'evidence':[{'type':e['evidence_type'],'value':e['value'],'url':e.get('source_url'),'confidence':e['confidence'],'method':e['association_method']} for e in evidence],'metrics':row.get('metrics') or {},'notice':row['notice']})
+    return items
+def save_hosted(item):
+    row=supabase_request('POST','investigations',{'id':item['id'],'email':item['email'],'normalized_email':item['email'],'domain':item['domain'],'status':item['status'],'authorized':True,'metrics':item['metrics'],'notice':item['notice'],'created_at':item['created_at'],'completed_at':item['completed_at']})
+    for run in item['source_runs']:
+        summary=item['sources'].get(run['source_key'],{})
+        supabase_request('POST','source_runs',{'investigation_id':item['id'],'source_key':run['source_key'],'source_name':run['source'],'category':run['category'],'status':run['status'],'duration_ms':run['duration_ms'],'retrieved_at':run['retrieved_at'],'summary':summary})
+    for ev in item['evidence']:
+        supabase_request('POST','evidence',{'investigation_id':item['id'],'evidence_type':ev['type'],'value':ev['value'],'source_url':ev.get('url'),'confidence':ev['confidence'],'association_method':ev['method']})
+    return item
 def fetch_json(url,headers=None):
     try:
         req=Request(url,headers={'User-Agent':'MailScope-local/0.2',**(headers or {})})
@@ -57,7 +82,9 @@ def investigate(email,source_names):
             runs.append({'source':name,'source_key':source,'category':category,'status':status,'duration_ms':round((time.monotonic()-started)*1000),'retrieved_at':now()}); evidence.extend(result.pop('evidence',[])); results[source]=result
     runs.sort(key=lambda item:item['source_key'])
     item={'id':str(uuid.uuid4()),'email':email,'domain':domain,'created_at':created,'completed_at':now(),'status':'complete','sources':results,'source_runs':runs,'evidence':evidence,'metrics':{'coverage':round(sum(1 for r in runs if r['status']=='complete')/max(len(runs),1)*100),'evidence_confidence':'moderate' if evidence else 'none','domain_health':'observed'},'notice':'Public observations are not proof of identity. Commit email matches can be spoofed or outdated.'}
-    with STORE_LOCK: store=load_store(); store[item['id']]=item; save_store(store)
+    with STORE_LOCK:
+        if hosted_storage(): save_hosted(item)
+        else: store=load_store(); store[item['id']]=item; save_store(store)
     return item
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -67,13 +94,13 @@ class Handler(BaseHTTPRequestHandler):
         raw=data.encode(); self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename="mailscope-report.csv"'); self.send_header('Content-Length',str(len(raw))); self.send_header('Access-Control-Allow-Origin','*'); self.end_headers(); self.wfile.write(raw)
     def do_OPTIONS(self): self.send_response(204); self.send_header('Access-Control-Allow-Origin','*'); self.send_header('Access-Control-Allow-Headers','Content-Type'); self.send_header('Access-Control-Allow-Methods','GET,POST,DELETE,OPTIONS'); self.end_headers()
     def do_GET(self):
-        path=urlparse(self.path).path; store=load_store()
-        if path=='/api/v1/health': return self.send_json(200,{'status':'ok','service':'mailscope-api','mode':'local','time':now(),'persistence':'json'})
+        path=urlparse(self.path).path; items=hosted_items() if hosted_storage() else list(load_store().values()); store={x['id']:x for x in items}
+        if path=='/api/v1/health': return self.send_json(200,{'status':'ok','service':'mailscope-api','mode':'local','time':now(),'persistence':'supabase' if hosted_storage() else 'json'})
         if path=='/api/v1/stats':
-            items=list(store.values()); return self.send_json(200,{'total_investigations':len(items),'total_evidence':sum(len(x.get('evidence',[])) for x in items),'last_coverage':items[-1]['metrics']['coverage'] if items else None,'sources':{k:sum(1 for x in items for r in x.get('source_runs',[]) if r['source_key']==k and r['status']=='complete') for k in PROVIDERS}})
-        if path=='/api/v1/investigations': return self.send_json(200,{'items':list(store.values())[::-1],'total':len(store)})
+            return self.send_json(200,{'total_investigations':len(items),'total_evidence':sum(len(x.get('evidence',[])) for x in items),'last_coverage':items[0]['metrics']['coverage'] if items else None,'sources':{k:sum(1 for x in items for r in x.get('source_runs',[]) if r['source_key']==k and r['status']=='complete') for k in PROVIDERS}})
+        if path=='/api/v1/investigations': return self.send_json(200,{'items':items,'total':len(items)})
         if path=='/api/v1/integrations/github': return self.send_json(200,{'provider':'github','mode':'public-commit-search','authorized_account_configured':bool(os.getenv('GITHUB_TOKEN')),'message':'Add GITHUB_TOKEN only for owner-authorized account details; public commit search does not require it.'})
-        if path=='/api/v1/usage': return self.send_json(200,{'plan':'Free','used':len(store),'limit':25,'remaining':max(25-len(store),0)})
+        if path=='/api/v1/usage': return self.send_json(200,{'plan':'Free','used':len(items),'limit':25,'remaining':max(25-len(items),0)})
         if path=='/docs': return self.send_json(200,{'service':'MailScope API','openapi':'/openapi.json','endpoints':['POST /api/v1/investigations','GET /api/v1/investigations','GET /api/v1/stats','GET /api/v1/investigations/{id}/report.csv','GET /api/v1/health']})
         if path=='/openapi.json': return self.send_json(200,{'openapi':'3.0.0','info':{'title':'MailScope API','version':'0.2.0'},'paths':{'/api/v1/investigations':{'post':{},'get':{}},'/api/v1/stats':{'get':{}},'/api/v1/health':{'get':{}}}})
         if path.startswith('/api/v1/investigations/'):
@@ -95,6 +122,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         parts=urlparse(self.path).path.split('/')
         if len(parts)!=5 or parts[3]!='investigations': return self.send_json(404,{'error':'Not found'})
-        with STORE_LOCK: store=load_store(); existed=store.pop(parts[4],None); save_store(store)
+        with STORE_LOCK:
+            if hosted_storage():
+                existing=hosted_items(); existed=next((x for x in existing if x['id']==parts[4]),None)
+                if existed: supabase_request('PATCH',f'investigations?id=eq.{quote(parts[4])}',{'deleted_at':now()})
+            else:
+                store=load_store(); existed=store.pop(parts[4],None); save_store(store)
         return self.send_json(200,{'deleted':bool(existed)}) if existed else self.send_json(404,{'error':'Investigation not found'})
 if __name__=='__main__': print(f'MailScope API listening on http://{HOST}:{PORT}',flush=True); ThreadingHTTPServer((HOST,PORT),Handler).serve_forever()

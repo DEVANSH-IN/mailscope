@@ -26,5 +26,5 @@ SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=server-only-secret
 ```
 
-The current app intentionally remains dependency-light and uses `MAILSCOPE_STORAGE=json`. A developer can add `psycopg` and switch to the Postgres repository without changing the HTTP contract.
+The app now supports `MAILSCOPE_STORAGE=supabase` through Supabase's REST Data API, using the server-only service-role key. Without that key it safely remains on `MAILSCOPE_STORAGE=json`; the HTTP contract is unchanged.
 
