@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 
 HOST=os.getenv('MAILSCOPE_HOST','127.0.0.1'); PORT=int(os.getenv('MAILSCOPE_PORT','8000'))
 DATA_FILE=os.getenv('MAILSCOPE_DATA_FILE',os.path.join(os.path.dirname(__file__),'..','work','data','investigations.json'))
-STORAGE=os.getenv('MAILSCOPE_STORAGE','json').lower(); SUPABASE_URL=os.getenv('SUPABASE_URL','').rstrip('/'); SUPABASE_KEY=os.getenv('SUPABASE_SERVICE_ROLE_KEY','')
+STORAGE=os.getenv('MAILSCOPE_STORAGE','json').lower(); SUPABASE_URL=os.getenv('SUPABASE_URL','').rstrip('/'); SUPABASE_KEY=os.getenv('SUPABASE_SERVICE_ROLE_KEY',''); SUPABASE_ANON_KEY=os.getenv('SUPABASE_ANON_KEY','')
 EMAIL_RE=re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$'); STORE_LOCK=threading.Lock()
 def now(): return datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
 def normalized_email(value): return str(value or '').strip().lower()
@@ -28,8 +28,16 @@ def supabase_request(method,path,payload=None,query=None):
     raw=json.dumps(payload).encode() if payload is not None else None
     req=Request(url,data=raw,method=method,headers={'apikey':SUPABASE_KEY,'Authorization':f'Bearer {SUPABASE_KEY}','Content-Type':'application/json','Prefer':'return=representation'})
     with urlopen(req,timeout=8) as response: return json.loads(response.read().decode() or '[]')
-def hosted_items():
-    rows=supabase_request('GET','investigations',query={'select':'*','deleted_at':'is.null','order':'created_at.desc'})
+def supabase_user(token):
+    if not token or not SUPABASE_URL or not SUPABASE_ANON_KEY:return None
+    try:
+        req=Request(f'{SUPABASE_URL}/auth/v1/user',headers={'apikey':SUPABASE_ANON_KEY,'Authorization':f'Bearer {token}'})
+        with urlopen(req,timeout=6) as response:return json.loads(response.read().decode())
+    except Exception:return None
+def hosted_items(user_id=None):
+    query={'select':'*','deleted_at':'is.null','order':'created_at.desc'}
+    if user_id:query['workspace_id']=f'eq.{user_id}'
+    rows=supabase_request('GET','investigations',query=query)
     items=[]
     for row in rows:
         runs=supabase_request('GET','source_runs',query={'select':'*','investigation_id':f'eq.{row["id"]}','order':'retrieved_at.asc'})
@@ -37,8 +45,8 @@ def hosted_items():
         source_results={run['source_key']:run.get('summary',{}) for run in runs}
         items.append({'id':row['id'],'email':row['email'],'domain':row['domain'],'created_at':row['created_at'],'completed_at':row.get('completed_at'),'status':row['status'],'sources':source_results,'source_runs':[{'source':r['source_name'],'source_key':r['source_key'],'category':r['category'],'status':r['status'],'duration_ms':r.get('duration_ms'),'retrieved_at':r['retrieved_at']} for r in runs],'evidence':[{'type':e['evidence_type'],'value':e['value'],'url':e.get('source_url'),'confidence':e['confidence'],'method':e['association_method']} for e in evidence],'metrics':row.get('metrics') or {},'notice':row['notice']})
     return items
-def save_hosted(item):
-    row=supabase_request('POST','investigations',{'id':item['id'],'email':item['email'],'normalized_email':item['email'],'domain':item['domain'],'status':item['status'],'authorized':True,'metrics':item['metrics'],'notice':item['notice'],'created_at':item['created_at'],'completed_at':item['completed_at']})
+def save_hosted(item,user_id):
+    row=supabase_request('POST','investigations',{'id':item['id'],'workspace_id':user_id,'email':item['email'],'normalized_email':item['email'],'domain':item['domain'],'status':item['status'],'authorized':True,'metrics':item['metrics'],'notice':item['notice'],'created_at':item['created_at'],'completed_at':item['completed_at']})
     for run in item['source_runs']:
         summary=item['sources'].get(run['source_key'],{})
         supabase_request('POST','source_runs',{'investigation_id':item['id'],'source_key':run['source_key'],'source_name':run['source'],'category':run['category'],'status':run['status'],'duration_ms':run['duration_ms'],'retrieved_at':run['retrieved_at'],'summary':summary})
@@ -69,7 +77,7 @@ def provider_rdap(domain):
     if err:return {'message':'RDAP unavailable in local environment.','detail':err,'_status':'unavailable'}
     return {'handle':data.get('handle'),'ldh_name':data.get('ldhName',domain),'status':data.get('status',[]),'_status':'complete','evidence':[{'type':'domain_registration','value':data.get('ldhName',domain),'url':f'https://rdap.org/domain/{domain}','confidence':'high','method':'RDAP domain lookup'}]}
 PROVIDERS={'dns':('DNS & MX','domain',provider_dns),'gravatar':('Gravatar','profile',provider_gravatar),'github':('GitHub','public activity',provider_github),'rdap':('RDAP','domain registration',provider_rdap)}
-def investigate(email,source_names):
+def investigate(email,source_names,user_id=None):
     email=normalized_email(email); domain=email.split('@',1)[1]; created=now(); results={}; runs=[]; evidence=[]; jobs={}
     with ThreadPoolExecutor(max_workers=min(4,len(source_names) or 1)) as pool:
         for source in source_names:
@@ -83,7 +91,7 @@ def investigate(email,source_names):
     runs.sort(key=lambda item:item['source_key'])
     item={'id':str(uuid.uuid4()),'email':email,'domain':domain,'created_at':created,'completed_at':now(),'status':'complete','sources':results,'source_runs':runs,'evidence':evidence,'metrics':{'coverage':round(sum(1 for r in runs if r['status']=='complete')/max(len(runs),1)*100),'evidence_confidence':'moderate' if evidence else 'none','domain_health':'observed'},'notice':'Public observations are not proof of identity. Commit email matches can be spoofed or outdated.'}
     with STORE_LOCK:
-        if hosted_storage(): save_hosted(item)
+        if hosted_storage(): save_hosted(item,user_id)
         else: store=load_store(); store[item['id']]=item; save_store(store)
     return item
 class Handler(BaseHTTPRequestHandler):
@@ -92,10 +100,15 @@ class Handler(BaseHTTPRequestHandler):
         raw=json.dumps(data).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(raw))); self.send_header('Access-Control-Allow-Origin','*'); self.end_headers(); self.wfile.write(raw)
     def send_csv(self,data):
         raw=data.encode(); self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename="mailscope-report.csv"'); self.send_header('Content-Length',str(len(raw))); self.send_header('Access-Control-Allow-Origin','*'); self.end_headers(); self.wfile.write(raw)
-    def do_OPTIONS(self): self.send_response(204); self.send_header('Access-Control-Allow-Origin','*'); self.send_header('Access-Control-Allow-Headers','Content-Type'); self.send_header('Access-Control-Allow-Methods','GET,POST,DELETE,OPTIONS'); self.end_headers()
+    def do_OPTIONS(self): self.send_response(204); self.send_header('Access-Control-Allow-Origin','*'); self.send_header('Access-Control-Allow-Headers','Content-Type, Authorization'); self.send_header('Access-Control-Allow-Methods','GET,POST,DELETE,OPTIONS'); self.end_headers()
+    def current_user(self):
+        auth=self.headers.get('Authorization',''); return supabase_user(auth[7:].strip()) if auth.lower().startswith('bearer ') else None
     def do_GET(self):
-        path=urlparse(self.path).path; items=hosted_items() if hosted_storage() else list(load_store().values()); store={x['id']:x for x in items}
+        path=urlparse(self.path).path; user=self.current_user() if hosted_storage() else None
+        if hosted_storage() and path not in ('/api/v1/health','/api/v1/config') and not user:return self.send_json(401,{'error':'Sign in required for hosted investigations.'})
+        items=hosted_items(user['id']) if hosted_storage() and user else list(load_store().values()); store={x['id']:x for x in items}
         if path=='/api/v1/health': return self.send_json(200,{'status':'ok','service':'mailscope-api','mode':'local','time':now(),'persistence':'supabase' if hosted_storage() else 'json'})
+        if path=='/api/v1/config': return self.send_json(200,{'supabase_url':SUPABASE_URL,'supabase_configured':bool(SUPABASE_URL and SUPABASE_ANON_KEY)})
         if path=='/api/v1/stats':
             return self.send_json(200,{'total_investigations':len(items),'total_evidence':sum(len(x.get('evidence',[])) for x in items),'last_coverage':items[0]['metrics']['coverage'] if items else None,'sources':{k:sum(1 for x in items for r in x.get('source_runs',[]) if r['source_key']==k and r['status']=='complete') for k in PROVIDERS}})
         if path=='/api/v1/investigations': return self.send_json(200,{'items':items,'total':len(items)})
@@ -118,13 +131,17 @@ class Handler(BaseHTTPRequestHandler):
         except Exception: return self.send_json(400,{'error':'Invalid JSON'})
         email=normalized_email(body.get('email'))
         if not EMAIL_RE.match(email): return self.send_json(422,{'error':'Enter a valid email address.'})
-        item=investigate(email,body.get('sources') or list(PROVIDERS)); return self.send_json(201,item)
+        user=self.current_user() if hosted_storage() else None
+        if hosted_storage() and not user:return self.send_json(401,{'error':'Sign in required for hosted investigations.'})
+        item=investigate(email,body.get('sources') or list(PROVIDERS),user['id'] if user else None); return self.send_json(201,item)
     def do_DELETE(self):
         parts=urlparse(self.path).path.split('/')
         if len(parts)!=5 or parts[3]!='investigations': return self.send_json(404,{'error':'Not found'})
         with STORE_LOCK:
             if hosted_storage():
-                existing=hosted_items(); existed=next((x for x in existing if x['id']==parts[4]),None)
+                user=self.current_user() if hosted_storage() else None
+                if not user:return self.send_json(401,{'error':'Sign in required for hosted investigations.'})
+                existing=hosted_items(user['id']); existed=next((x for x in existing if x['id']==parts[4]),None)
                 if existed: supabase_request('PATCH',f'investigations?id=eq.{quote(parts[4])}',{'deleted_at':now()})
             else:
                 store=load_store(); existed=store.pop(parts[4],None); save_store(store)
