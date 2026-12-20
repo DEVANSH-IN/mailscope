@@ -64,14 +64,21 @@ def provider_dns(domain):
         return {'domain':domain,'addresses':addresses,'mx':'DNS A resolution available; full MX/SPF/DMARC requires dnspython in production.','spf':'Not evaluated in local mode','dmarc':'Not evaluated in local mode','_status':'complete','evidence':[{'type':'domain_resolution','value':', '.join(addresses),'url':'https://'+domain,'confidence':'high','method':'DNS A record resolution'}]}
     except Exception as exc: return {'domain':domain,'message':f'No DNS resolution: {exc}','_status':'no_result'}
 def provider_gravatar(email):
-    digest=hashlib.md5(email.encode()).hexdigest(); _,err=fetch_json(f'https://gravatar.com/{digest}.json')
-    if not err: return {'hash':digest,'profile_url':f'https://gravatar.com/{digest}','avatar_url':f'https://www.gravatar.com/avatar/{digest}?d=404','_status':'complete','evidence':[{'type':'public_profile','value':'Public Gravatar profile found','url':f'https://gravatar.com/{digest}','confidence':'medium','method':'Gravatar email hash'}]}
+    digest=hashlib.md5(email.encode()).hexdigest(); data,err=fetch_json(f'https://gravatar.com/{digest}.json')
+    if not err:
+        entry=(data.get('entry') or [{}])[0] if isinstance(data,dict) else {}
+        profile={'name':entry.get('displayName') or entry.get('name',{}).get('formatted'),'location':entry.get('currentLocation'),'profile_url':entry.get('profileUrl') or f'https://gravatar.com/{digest}','photo':entry.get('thumbnailUrl') or f'https://www.gravatar.com/avatar/{digest}?d=404','urls':[u.get('value') for u in entry.get('urls',[]) if u.get('value')]}
+        return {'hash':digest,'profile_url':profile['profile_url'],'avatar_url':profile['photo'],'profile':profile,'_status':'complete','evidence':[{'type':'public_profile','value':'Public Gravatar profile found','url':profile['profile_url'],'confidence':'medium','method':'Gravatar email hash'}]}
     return {'hash':digest,'profile_url':f'https://gravatar.com/{digest}','message':'No public Gravatar profile returned or network unavailable.','_status':'no_result'}
 def provider_github(email):
     data,err=fetch_json('https://api.github.com/search/commits?q='+email,{'Accept':'application/vnd.github+json'})
     if err:return {'message':'GitHub public API unavailable in local environment.','detail':err,'_status':'unavailable'}
     count=data.get('total_count',0); items=data.get('items',[])[:8]
-    return {'matches':count,'items':[{'message':i.get('commit',{}).get('message','').splitlines()[0],'url':i.get('html_url'),'repository':i.get('repository',{}).get('full_name')} for i in items],'_status':'complete' if count else 'no_result','evidence':[{'type':'commit_observation','value':f'{count} public commit observations','url':'https://github.com/search?q='+email,'confidence':'low','method':'Public commit author email search'}] if count else []}
+    shaped=[]
+    for i in items:
+        commit=i.get('commit',{}); author=i.get('author') or {}
+        shaped.append({'message':commit.get('message','').splitlines()[0],'url':i.get('html_url'),'repository':i.get('repository',{}).get('full_name'),'username':author.get('login'),'avatar_url':author.get('avatar_url'),'name':commit.get('author',{}).get('name'),'date':commit.get('author',{}).get('date')})
+    return {'matches':count,'items':shaped,'_status':'complete' if count else 'no_result','evidence':[{'type':'commit_observation','value':f'{count} public commit observations','url':'https://github.com/search?q='+email,'confidence':'low','method':'Public commit author email search'}] if count else []}
 def provider_rdap(domain):
     data,err=fetch_json(f'https://rdap.org/domain/{domain}')
     if err:return {'message':'RDAP unavailable in local environment.','detail':err,'_status':'unavailable'}
