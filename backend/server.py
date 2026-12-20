@@ -71,6 +71,15 @@ def provider_gravatar(email):
         return {'hash':digest,'profile_url':profile['profile_url'],'avatar_url':profile['photo'],'profile':profile,'_status':'complete','evidence':[{'type':'public_profile','value':'Public Gravatar profile found','url':profile['profile_url'],'confidence':'medium','method':'Gravatar email hash'}]}
     return {'hash':digest,'profile_url':f'https://gravatar.com/{digest}','message':'No public Gravatar profile returned or network unavailable.','_status':'no_result'}
 def provider_github(email):
+    token=os.getenv('GITHUB_TOKEN','')
+    if token:
+        headers={'Accept':'application/vnd.github+json','Authorization':f'Bearer {token}'}
+        profile,profile_err=fetch_json('https://api.github.com/user',headers)
+        owned_emails,email_err=fetch_json('https://api.github.com/user/emails',headers)
+        verified={normalized_email(x.get('email')) for x in (owned_emails or []) if x.get('verified')}
+        if not profile_err and not email_err and email in verified:
+            item={'message':profile.get('bio') or 'Owner-authorized GitHub profile','url':profile.get('html_url'),'repository':None,'username':profile.get('login'),'avatar_url':profile.get('avatar_url'),'name':profile.get('name'),'date':profile.get('created_at'),'location':profile.get('location'),'company':profile.get('company'),'followers':profile.get('followers'),'following':profile.get('following'),'public_repos':profile.get('public_repos'),'website':profile.get('blog')}
+            return {'matches':1,'authorized_profile':True,'items':[item],'profile':item,'_status':'complete','evidence':[{'type':'authorized_profile','value':f'Owner-authorized GitHub profile: {profile.get("login") or "account"}','url':profile.get('html_url'),'confidence':'high','method':'GitHub OAuth/token plus verified account email'}]}
     data,err=fetch_json('https://api.github.com/search/commits?q='+email,{'Accept':'application/vnd.github+json'})
     if err:return {'message':'GitHub public API unavailable in local environment.','detail':err,'_status':'unavailable'}
     count=data.get('total_count',0); items=data.get('items',[])[:8]
